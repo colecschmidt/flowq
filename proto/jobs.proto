@@ -1,0 +1,28 @@
+syntax = "proto3";
+package jobs;
+option go_package = "github.com/colecschmidt/flowq/proto";
+
+service JobService {
+  rpc Enqueue(EnqueueRequest) returns (EnqueueResponse);
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
+}
+
+message EnqueueRequest {
+  string type    = 1;
+  bytes  payload = 2;
+  int32  max_attempts = 3;
+}
+
+message EnqueueResponse {
+  int64 id = 1;
+}
+
+message GetStatusRequest {
+  int64 id = 1;
+}
+
+message GetStatusResponse {
+  int64  id      = 1;
+  string status  = 2;
+  int32  attempts = 3;
+}
