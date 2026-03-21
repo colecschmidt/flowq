@@ -1,115 +1,61 @@
 # FlowQ
 
-FlowQ is a distributed job queue built in Go, designed to explore concurrency, reliability, and database-backed work coordination.
-
-## Overview
-
-FlowQ provides a simple, reliable system for processing background jobs using PostgreSQL as the coordination layer. It focuses on correctness, concurrency safety, and efficient job reservation using database primitives.
-
-This project was built to better understand how production systems handle:
-- concurrent job processing
-- fault tolerance and retries
-- coordination across workers
-- database-backed queue semantics
-
-## Key Features
-
-- **Concurrent Workers**  
-  Multiple workers safely process jobs in parallel without duplication.
-
-- **PostgreSQL-backed Queue**  
-  Uses transactional guarantees and `SELECT ... FOR UPDATE SKIP LOCKED` to coordinate job reservation.
-
-- **At-least-once Processing**  
-  Jobs are retried on failure, ensuring reliable execution.
-
-- **Graceful Failure Handling**  
-  Designed to handle worker crashes and partial failures.
-
-- **Simple API**  
-  Minimal interface for enqueueing and processing jobs.
+FlowQ is a distributed job queue built in Go using NATS JetStream as the message broker and gRPC/protobuf for the API layer. It handles concurrent job dispatch, at-least-once delivery, and graceful worker shutdown.
 
 ## Architecture
 
-FlowQ uses PostgreSQL as the source of truth for job state. Workers poll for available jobs and atomically reserve them using row-level locking.
+The system has three components:
 
-This approach avoids the need for external brokers while still enabling:
-- safe concurrency
-- horizontal scaling of workers
-- predictable job execution semantics
+- **gRPC server** — accepts `Enqueue` requests over a protobuf-defined API and publishes jobs to NATS JetStream
+- **NATS JetStream** — provides durable, persistent message delivery with explicit ack/nak semantics
+- **Workers** — subscribe to the job stream, process messages, and ack on success or nak on failure
 
-## Example Flow
+```
+Client → gRPC Server → NATS JetStream → Worker(s)
+```
 
-1. A job is inserted into the database.
-2. Workers poll for available jobs.
-3. A worker reserves a job using `SKIP LOCKED`.
-4. The job is processed.
-5. On success, the job is marked complete. On failure, it is retried.
+Jobs are published to a durable stream (`JOBS`) with a persistent consumer, so unprocessed jobs survive worker restarts.
+
+## Key Features
+
+- **gRPC + protobuf API** — strongly typed job schema with `Enqueue` and `GetStatus` RPCs
+- **NATS JetStream transport** — durable streams with explicit ack policy; unacked messages are redelivered
+- **At-least-once delivery** — workers nak on decode failure; jobs are retried automatically
+- **Graceful shutdown** — signal context propagation ensures in-flight jobs finish before workers exit
+- **Concurrent workers** — multiple worker instances can consume from the same durable consumer safely
 
 ## Tech Stack
 
-- Go (Golang)
-- PostgreSQL
-- SQL transactions for coordination
-
-## Why I Built This
-
-I built FlowQ to deepen my understanding of distributed systems fundamentals, particularly:
-- concurrency control
-- failure handling
-- work distribution
-- system reliability
-
-It serves as a simplified model of patterns used in production systems such as background job processors and task queues.
-
-## Future Improvements
-
-- Backoff strategies for retries
-- Dead-letter queues
-- Observability (metrics, tracing)
-- Distributed scheduling
-- Pluggable storage backends
+- Go
+- NATS JetStream
+- gRPC / Protocol Buffers
+- Docker
 
 ## Running Locally
 
 ```bash
-# start postgres
-docker run -p 5432:5432 postgres
+# Start NATS
+docker compose up -d
 
-# run worker
-go run main.go
+# Start the gRPC server
+go run cmd/server/main.go
 
-# 🧠 Why this works (important)
+# Start a worker
+go run cmd/worker/main.go
+```
 
-This combo does 3 key things:
+## Proto API
 
-### 1. Positions you as an **infra-minded builder**
-Not just “new grad”
+```protobuf
+service JobService {
+  rpc Enqueue(EnqueueRequest) returns (EnqueueResponse);
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
+}
+```
 
-### 2. Aligns directly with Tailscale
-- Go ✅  
-- distributed systems ✅  
-- coordination / control plane thinking ✅  
+## Planned Improvements
 
-### 3. Makes your project sound like:
-> “junior engineer thinking like a systems engineer”
-
----
-
-# ⚡ Final advice (important)
-
-Submit this even if you feel underqualified.
-
-This is:
-- ❌ not guaranteed  
-- ✅ but a *high-signal application*
-
----
-
-# If you want next step
-I can:
-- tighten your resume specifically for Tailscale  
-- help you prep if they actually respond  
-- or help you add **1–2 more bullets to FlowQ that make it even stronger**
-
-You’re doing the right things—this is how people break into infra roles.
+- Retry backoff with exponential delay
+- Dead-letter queue for exhausted jobs
+- Prometheus metrics and structured logging
+- Pluggable storage backends
