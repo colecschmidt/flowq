@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/colecschmidt/flowq/internal/broker"
@@ -16,24 +17,18 @@ import (
 
 type server struct {
 	pb.UnimplementedJobServiceServer
-	broker *broker.NATSBroker
+	broker broker.Broker
 }
 
 func (s *server) Enqueue(ctx context.Context, req *pb.EnqueueRequest) (*pb.EnqueueResponse, error) {
-	err := s.broker.Publish(ctx, req)
-	if err != nil {
+	if err := s.broker.Publish(ctx, req.GetType(), req.GetPayload()); err != nil {
 		return nil, err
 	}
 	return &pb.EnqueueResponse{Id: 1}, nil
 }
 
 func main() {
-	natsURL := os.Getenv("NATS_URL")
-	if natsURL == "" {
-		natsURL = "nats://localhost:4222"
-	}
-
-	b, err := broker.New(natsURL)
+	b, err := newBroker()
 	if err != nil {
 		log.Fatalf("broker init: %v", err)
 	}
@@ -56,8 +51,29 @@ func main() {
 		grpcServer.GracefulStop()
 	}()
 
-	log.Printf("gRPC server listening on :50051")
+	log.Printf("gRPC server listening on :50051 (broker: %s)", os.Getenv("BROKER"))
 	if err := grpcServer.Serve(lis); err != nil {
 		log.Fatalf("serve: %v", err)
+	}
+}
+
+// newBroker reads the BROKER env var ("nats" or "kafka") and initialises
+// the appropriate backend. Defaults to NATS for backwards compatibility.
+func newBroker() (broker.Broker, error) {
+	switch strings.ToLower(os.Getenv("BROKER")) {
+	case "kafka":
+		addrs := strings.Split(os.Getenv("KAFKA_BROKERS"), ",")
+		if len(addrs) == 0 || addrs[0] == "" {
+			addrs = []string{"localhost:9092"}
+		}
+		log.Printf("using Kafka broker at %v", addrs)
+		return broker.NewKafka(addrs)
+	default:
+		url := os.Getenv("NATS_URL")
+		if url == "" {
+			url = "nats://localhost:4222"
+		}
+		log.Printf("using NATS broker at %s", url)
+		return broker.NewNATS(url)
 	}
 }

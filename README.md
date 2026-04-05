@@ -1,48 +1,77 @@
 # FlowQ
 
-FlowQ is a distributed job queue built in Go using NATS JetStream as the message broker and gRPC/protobuf for the API layer. It handles concurrent job dispatch, at-least-once delivery, and graceful worker shutdown.
+FlowQ is a distributed job queue with a pluggable broker backend. It exposes a **gRPC/protobuf API** and supports two messaging backends — **NATS JetStream** and **Apache Kafka** — selectable at runtime via the `BROKER` environment variable.
 
 ## Architecture
 
-The system has three components:
+```
+Client → gRPC Server → [ NATS JetStream | Kafka ] → Worker(s)
+```
 
-- **gRPC server** — accepts `Enqueue` requests over a protobuf-defined API and publishes jobs to NATS JetStream
-- **NATS JetStream** — provides durable, persistent message delivery with explicit ack/nak semantics
+Three components:
+
+- **gRPC server** — accepts `Enqueue` requests over a protobuf-defined API and publishes to the active broker
+- **Broker layer** — abstracted behind a common `Broker` interface; swap backends without touching business logic
 - **Workers** — subscribe to the job stream, process messages, and ack on success or nak on failure
 
+## Broker Backends
+
+### NATS JetStream (default)
+- Durable streams with persistent consumer and explicit ack/nak semantics
+- At-least-once delivery: unacked messages are automatically redelivered
+- Consumer group via durable consumer name — multiple workers share the load safely
+
+### Apache Kafka
+- Durable log-based delivery with consumer group offset tracking
+- At-least-once delivery: offsets only committed on explicit `Ack()`, so unprocessed messages are redelivered on restart
+- Job type used as message key — routes same job types to the same partition for ordering guarantees
+- `RequireAll` acks on the writer side for strongest durability
+
+The two backends implement the same `Broker` interface:
+
+```go
+type Broker interface {
+    Publish(ctx context.Context, jobType string, payload []byte) error
+    Subscribe(ctx context.Context) (<-chan Message, error)
+    Close() error
+}
 ```
-Client → gRPC Server → NATS JetStream → Worker(s)
-```
-
-Jobs are published to a durable stream (`JOBS`) with a persistent consumer, so unprocessed jobs survive worker restarts.
-
-## Key Features
-
-- **gRPC + protobuf API** — strongly typed job schema with `Enqueue` and `GetStatus` RPCs
-- **NATS JetStream transport** — durable streams with explicit ack policy; unacked messages are redelivered
-- **At-least-once delivery** — workers nak on decode failure; jobs are retried automatically
-- **Graceful shutdown** — signal context propagation ensures in-flight jobs finish before workers exit
-- **Concurrent workers** — multiple worker instances can consume from the same durable consumer safely
-
-## Tech Stack
-
-- Go
-- NATS JetStream
-- gRPC / Protocol Buffers
-- Docker
 
 ## Running Locally
 
+### NATS mode (default)
 ```bash
-# Start NATS
-docker compose up -d
-
-# Start the gRPC server
-go run cmd/server/main.go
-
-# Start a worker
-go run cmd/worker/main.go
+BROKER=nats docker compose up nats server-nats worker-nats
 ```
+
+### Kafka mode
+```bash
+BROKER=kafka docker compose up zookeeper kafka server-kafka worker-kafka
+```
+
+### Without Docker
+```bash
+# Start dependencies
+docker compose up nats        # or: docker compose up zookeeper kafka
+
+# Run server
+BROKER=nats NATS_URL=nats://localhost:4222 go run cmd/server/main.go
+# or:
+BROKER=kafka KAFKA_BROKERS=localhost:9092 go run cmd/server/main.go
+
+# Run worker
+BROKER=nats go run cmd/worker/main.go
+# or:
+BROKER=kafka KAFKA_BROKERS=localhost:9092 go run cmd/worker/main.go
+```
+
+## Environment Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `BROKER` | `nats` | Broker backend: `nats` or `kafka` |
+| `NATS_URL` | `nats://localhost:4222` | NATS server URL (NATS mode) |
+| `KAFKA_BROKERS` | `localhost:9092` | Comma-separated Kafka broker list |
 
 ## Proto API
 
@@ -53,9 +82,10 @@ service JobService {
 }
 ```
 
-## Planned Improvements
+## Tech Stack
 
-- Retry backoff with exponential delay
-- Dead-letter queue for exhausted jobs
-- Prometheus metrics and structured logging
-- Pluggable storage backends
+- Go
+- NATS JetStream
+- Apache Kafka (via `segmentio/kafka-go`)
+- gRPC / Protocol Buffers
+- Docker / Docker Compose
